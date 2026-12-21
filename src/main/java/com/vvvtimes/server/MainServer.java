@@ -48,15 +48,10 @@ public class MainServer extends AbstractHandler {
     private static String PROLONGATION_PERIOD;
     
     /**
-     * 生成JRebel签名(JrebelSign单例)
-     */
-    private static final JrebelSign JREBEL_SIGN = new JrebelSign();
-
-    /**
      * 加载配置文件
      */
     private static void loadConfig() {
-        try (InputStream input = new FileInputStream("CONFIG.properties")) {
+        try (InputStream input = new FileInputStream("config.properties")) {
             CONFIG.load(input);
             logger.info("配置文件加载成功");
         } catch (IOException e) {
@@ -130,30 +125,47 @@ public class MainServer extends AbstractHandler {
         server.join();
     }
 
+    @Override
     public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response)
             throws IOException {
-        System.out.println(target);
+        logger.info("处理请求: {}", target);
 
-        if (target.equals("/")) {
-            indexHandler(target, baseRequest, request, response);
-        } else if (target.equals("/jrebel/leases")) {
-            jrebelLeasesHandler(target, baseRequest, request, response);
-        } else if (target.equals("/jrebel/leases/1")) {
-            jrebelLeases1Handler(target, baseRequest, request, response);
-        } else if (target.equals("/agent/leases")) {
-            jrebelLeasesHandler(target, baseRequest, request, response);
-        } else if (target.equals("/agent/leases/1")) {
-            jrebelLeases1Handler(target, baseRequest, request, response);
-        } else if (target.equals("/jrebel/validate-connection")) {
-            jrebelValidateHandler(target, baseRequest, request, response);
-        } else if (target.equals("/rpc/ping.action")) {
-            pingHandler(target, baseRequest, request, response);
-        } else if (target.equals("/rpc/obtainTicket.action")) {
-            obtainTicketHandler(target, baseRequest, request, response);
-        } else if (target.equals("/rpc/releaseTicket.action")) {
-            releaseTicketHandler(target, baseRequest, request, response);
-        } else {
-            response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        switch (target) {
+            case "/":
+                indexHandler(baseRequest, request, response);
+                break;
+            case "/jrebel/leases":
+            case "/agent/leases":
+                jrebelLeasesHandler(baseRequest, request, response);
+                break;
+            case "/jrebel/leases/1":
+            case "/agent/leases/1":
+                jrebelLeases1Handler(baseRequest, request, response);
+                break;
+            case "/jrebel/validate-connection":
+                jrebelValidateHandler(baseRequest, response);
+                break;
+            case "/agent/features":
+                agentFeaturesHandler(baseRequest, response);
+                break;
+            case "/rpc/ping.action":
+                pingHandler(baseRequest, request, response);
+                break;
+            case "/rpc/obtainTicket.action":
+                obtainTicketHandler(baseRequest, request, response);
+                break;
+            case "/rpc/releaseTicket.action":
+                releaseTicketHandler(baseRequest, request, response);
+                break;
+            default:
+                // JRebel 激活地址 http://host:port/{guid}，客户端 SDK 通过 GET 该路径探测服务是否可用
+                if ("GET".equalsIgnoreCase(request.getMethod()) && target.matches("/[^/]+")) {
+                    indexHandler(baseRequest, request, response);
+                } else {
+                    logger.warn("未知请求路径: {}", target);
+                    response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                    baseRequest.setHandled(true);
+                }
         }
     }
     
@@ -178,7 +190,7 @@ public class MainServer extends AbstractHandler {
         jsonObject.put("id", ID);
         jsonObject.put("licenseType", LICENSE_TYPE);
         jsonObject.put("evaluationLicense", false);
-        jsonObject.put("serverRandomness", "H2ulzLlh7E0=");
+        jsonObject.put("serverRandomness", JrebelSign.SERVER_RANDOMNESS);
         jsonObject.put("seatPoolType", SEAT_POOL_TYPE_STANDALONE);
         jsonObject.put("offline", offline);
         jsonObject.put("validFrom", validFrom);
@@ -201,6 +213,15 @@ public class MainServer extends AbstractHandler {
         response.getWriter().print(jsonObject);
     }
 
+    /**
+     * JRebel 客户端查询可用特性列表，返回空列表即可
+     */
+    private void agentFeaturesHandler(Request baseRequest, HttpServletResponse response) throws IOException {
+        JSONObject jsonObject = buildBaseResponse();
+        jsonObject.put("features", new JSONObject());
+        sendJsonResponse(baseRequest, response, jsonObject);
+    }
+
     private void jrebelValidateHandler(Request baseRequest, HttpServletResponse response) throws IOException {
         JSONObject jsonObject = buildBaseResponse();
         jsonObject.put("company", COMPANY_ADMIN);
@@ -212,18 +233,45 @@ public class MainServer extends AbstractHandler {
         sendJsonResponse(baseRequest, response, jsonObject);
     }
 
-    private void jrebelLeases1Handler(Request baseRequest, HttpServletRequest request, HttpServletResponse response) throws IOException {
-        String username = request.getParameter("username");
-        
-        JSONObject jsonObject = buildBaseResponse();
-        jsonObject.put("msg", null);
-        jsonObject.put("statusMessage", null);
-        
-        if (username != null) {
-            jsonObject.put("company", username);
+    private void jrebelLeases1Handler(Request baseRequest, HttpServletRequest request, HttpServletResponse response) {
+        try {
+            // JRebel 释放租约使用 HTTP DELETE，且参数位于请求体中，Jetty 8 无法通过 getParameter 读取
+            if ("DELETE".equalsIgnoreCase(request.getMethod())) {
+                sendJsonResponse(baseRequest, response, buildBaseResponse());
+                logger.info("成功删除许可证租约");
+                return;
+            }
+
+            String guid = request.getParameter("guid");
+            if (guid == null) {
+                logger.warn("updateLease请求缺少guid参数");
+                response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                baseRequest.setHandled(true);
+                return;
+            }
+
+            String username = request.getParameter("username");
+            if (username == null) {
+                username = COMPANY_ADMIN;
+            }
+
+            long validFrom = System.currentTimeMillis();
+            long validUntil = validFrom + ONLINE_LICENSE_DAYS * ONE_DAY_MILLIS;
+
+            JrebelSign jrebelSign = new JrebelSign();
+            jrebelSign.toLeaseUpdateJson(guid);
+
+            JSONObject jsonObject = buildLicenseResponse(false, username, validFrom, validUntil);
+            jsonObject.put("signature", jrebelSign.getSignature());
+
+            sendJsonResponse(baseRequest, response, jsonObject);
+
+            logger.info("成功更新许可证 - 用户: {}", username);
+        } catch (Exception e) {
+            logger.error("处理许可证更新请求时发生错误", e);
+            response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            baseRequest.setHandled(true);
         }
-        
-        sendJsonResponse(baseRequest, response, jsonObject);
     }
 
     private void jrebelLeasesHandler(Request baseRequest, HttpServletRequest request, HttpServletResponse response) {
@@ -241,20 +289,37 @@ public class MainServer extends AbstractHandler {
             }
             
             boolean offline = Boolean.parseBoolean(request.getParameter("offline"));
-            
-            // 时间计算
-            long validFrom = System.currentTimeMillis();
-            long validUntil = offline
-                ? validFrom + OFFLINE_LICENSE_DAYS * ONE_DAY_MILLIS
-                : validFrom + ONLINE_LICENSE_DAYS * ONE_DAY_MILLIS;
 
-            // 生成签名
-            JREBEL_SIGN.toLeaseCreateJson(clientRandomness, guid, offline,
+            // 时间计算：离线租约以客户端时间为准，避免客户端与服务端时钟不一致导致租约失效
+            long validFrom = System.currentTimeMillis();
+            long validUntil;
+            if (offline) {
+                long offlineMillis = OFFLINE_LICENSE_DAYS > 0 && OFFLINE_LICENSE_DAYS <= 100_000L
+                        ? OFFLINE_LICENSE_DAYS * ONE_DAY_MILLIS
+                        : 180L * ONE_DAY_MILLIS;
+                String clientTime = request.getParameter("clientTime");
+                if (clientTime != null && clientTime.matches("\\d{1,18}")) {
+                    long parsedClientTime = Long.parseLong(clientTime);
+                    if (parsedClientTime > 0 && parsedClientTime <= Long.MAX_VALUE - offlineMillis) {
+                        validFrom = parsedClientTime;
+                    }
+                }
+                validUntil = validFrom + offlineMillis;
+            } else {
+                long onlineMillis = ONLINE_LICENSE_DAYS > 0 && ONLINE_LICENSE_DAYS <= 100_000L
+                        ? ONLINE_LICENSE_DAYS * ONE_DAY_MILLIS
+                        : 3650L * ONE_DAY_MILLIS;
+                validUntil = validFrom + onlineMillis;
+            }
+
+            // 生成签名（每次请求单独创建，避免并发请求共用签名）
+            JrebelSign jrebelSign = new JrebelSign();
+            jrebelSign.toLeaseCreateJson(clientRandomness, guid, offline,
                     String.valueOf(validFrom), String.valueOf(validUntil));
 
             // 构建响应JSON
             JSONObject jsonObject = buildLicenseResponse(offline, username, validFrom, validUntil);
-            jsonObject.put("signature", JREBEL_SIGN.getSignature());
+            jsonObject.put("signature", jrebelSign.getSignature());
             
             sendJsonResponse(baseRequest, response, jsonObject);
             
@@ -355,7 +420,7 @@ public class MainServer extends AbstractHandler {
         }
     }
 
-    private void indexHandler(String target, Request baseRequest, HttpServletRequest request,
+    private void indexHandler(Request baseRequest, HttpServletRequest request,
             HttpServletResponse response) throws IOException {
         response.setContentType("text/html; charset=utf-8");
         response.setStatus(HttpServletResponse.SC_OK);

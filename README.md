@@ -28,16 +28,10 @@ mvn package
 ```
 then
 ```
-java -jar JrebelBrainsLicenseServerforJava-1.0-SNAPSHOT-jar-with-dependencies.jar -p 8081
+java -jar target/jrebel-license-1.0-SNAPSHOT-jar-with-dependencies.jar -p 18081
 ```
-default port is 8081.
+default port is 18081 (see `config.properties`).
 
-Or use gradle
-```
-gradle shadowJar
-
-java -jar JrebelBrainsLicenseServerforJava-1.0-SNAPSHOT-all.jar -p 8081
-```
 ## Docker
 Build image
 ```
