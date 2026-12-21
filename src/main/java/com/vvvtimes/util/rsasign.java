@@ -4,6 +4,7 @@ import org.bouncycastle.asn1.ASN1InputStream;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.pkcs.RSAPrivateKey;
 
+import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
@@ -48,11 +49,11 @@ public class rsasign {
             + "O98RPCU0nJg=";
 
     public static String Sign(String content) {
-        return rsasign.Sign(content.getBytes(), key22);
+        return rsasign.Sign(content.getBytes(StandardCharsets.UTF_8), key22);
     }
 
     public static String Sign2(String content) {
-        return rsasign.Sign2(content.getBytes(), key33);
+        return rsasign.Sign2(content.getBytes(StandardCharsets.UTF_8), key33);
     }
 
     //传入秘钥为ASN格式
